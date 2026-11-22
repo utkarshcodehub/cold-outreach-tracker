@@ -408,6 +408,9 @@ function AnalyticsPanel() {
     try {
       const res = await fetch(`${API}/analyze`, { method: "POST" });
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || "Analysis failed");
+      }
       setAnalysis(data.analysis);
     } catch (e) {
       setAnalysis("Failed to analyze. " + e.message);
