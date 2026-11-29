@@ -1,6 +1,77 @@
 import { useState, useEffect } from "react";
+import { supabase } from "./lib/supabase";
 
-const API = "https://cold-outreach-tracker-backend.onrender.com";
+const API = (import.meta.env.VITE_API_URL || "https://cold-outreach-tracker-backend.onrender.com").replace(/\/$/, "");
+
+async function apiFetch(url, options = {}) {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) throw new Error("Please sign in to continue.");
+  return fetch(url, {
+    ...options,
+    headers: {
+      ...options.headers,
+      Authorization: `Bearer ${session.access_token}`,
+    },
+  });
+}
+
+function AuthGate() {
+  const [isSignUp, setIsSignUp] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    setMessage("");
+    setLoading(true);
+    try {
+      const result = isSignUp
+        ? await supabase.auth.signUp({ email, password })
+        : await supabase.auth.signInWithPassword({ email, password });
+      if (result.error) {
+        setMessage(result.error.message);
+      } else if (isSignUp && !result.data.session) {
+        setMessage("Check your email to confirm your account, then sign in.");
+      }
+    } catch (error) {
+      setMessage(error.message || "Authentication failed. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <main className="min-h-screen flex items-center justify-center bg-[#f8fafc] px-6">
+      <form onSubmit={submit} className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+        <h1 className="font-display text-2xl font-700 text-slate-900">
+          Outreach<span className="text-blue-600">OS</span>
+        </h1>
+        <p className="mt-2 text-sm text-slate-500">
+          Sign in to keep your outreach history private to your account.
+        </p>
+        <label className="mt-6 block text-sm text-slate-600" htmlFor="auth-email">Email</label>
+        <input id="auth-email" type="email" required autoComplete="email" value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+        <label className="mt-4 block text-sm text-slate-600" htmlFor="auth-password">Password</label>
+        <input id="auth-password" type="password" required minLength={8}
+          autoComplete={isSignUp ? "new-password" : "current-password"} value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2" />
+        {message && <p role="status" className="mt-4 text-sm text-red-600">{message}</p>}
+        <button disabled={loading} className="mt-6 w-full rounded-lg bg-blue-600 px-4 py-3 font-medium text-white disabled:opacity-60">
+          {loading ? "Please wait..." : isSignUp ? "Create account" : "Sign in"}
+        </button>
+        <button type="button" onClick={() => { setIsSignUp(!isSignUp); setMessage(""); }}
+          className="mt-4 w-full text-sm text-blue-700">
+          {isSignUp ? "Already have an account? Sign in" : "New here? Create an account"}
+        </button>
+      </form>
+    </main>
+  );
+}
 
 const STATUS_CONFIG = {
   draft:     { label: "Draft",     color: "bg-slate-100 text-slate-600 border-slate-200" },
@@ -158,7 +229,7 @@ function GenerateForm({ onGenerated }) {
     setError("");
     setLoading(true);
     try {
-      const res = await fetch(`${API}/generate`, {
+      const res = await apiFetch(`${API}/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(form),
@@ -272,7 +343,7 @@ function GeneratedResult({ result, onDismiss }) {
     setSelected(tone);
     if (result.id) {
       try {
-        await fetch(`${API}/outreaches/${result.id}/select`, {
+        await apiFetch(`${API}/outreaches/${result.id}/select`, {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ selected_variant: tone }),
@@ -406,7 +477,7 @@ function AnalyticsPanel() {
     setLoading(true);
     setAnalysis("");
     try {
-      const res = await fetch(`${API}/analyze`, { method: "POST" });
+      const res = await apiFetch(`${API}/analyze`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.detail || "Analysis failed");
@@ -473,6 +544,8 @@ function DashboardStats({ outreaches }) {
 
 // ─── Main App ────────────────────────────────────────────────────────
 export default function App() {
+  const [session, setSession] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
   const [page, setPage] = useState("hero"); // hero | app
   const [tab, setTab] = useState("generate"); // generate | dashboard | analytics
   const [outreaches, setOutreaches] = useState([]);
@@ -480,12 +553,30 @@ export default function App() {
   const [filterStatus, setFilterStatus] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
 
+  useEffect(() => {
+    let active = true;
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (!active) return;
+      if (error) console.error("Could not restore the auth session", error);
+      setSession(data.session);
+      setAuthLoading(false);
+    });
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+      setAuthLoading(false);
+    });
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
+
   const fetchOutreaches = async () => {
     try {
       const params = new URLSearchParams();
       if (filterStatus !== "all") params.set("status", filterStatus);
       if (searchQuery) params.set("search", searchQuery);
-      const res = await fetch(`${API}/outreaches?${params}`);
+      const res = await apiFetch(`${API}/outreaches?${params}`);
       const data = await res.json();
       setOutreaches(data.outreaches || []);
     } catch {}
@@ -496,7 +587,7 @@ export default function App() {
   }, [page, filterStatus, searchQuery]);
 
   const handleStatusChange = async (id, newStatus) => {
-    await fetch(`${API}/outreaches/${id}/status`, {
+    await apiFetch(`${API}/outreaches/${id}/status`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
@@ -505,7 +596,7 @@ export default function App() {
   };
 
   const handleDelete = async (id) => {
-    await fetch(`${API}/outreaches/${id}`, { method: "DELETE" });
+    await apiFetch(`${API}/outreaches/${id}`, { method: "DELETE" });
     fetchOutreaches();
   };
 
@@ -514,6 +605,8 @@ export default function App() {
     fetchOutreaches();
   };
 
+  if (authLoading) return <main className="min-h-screen grid place-items-center text-slate-500">Loading your secure session...</main>;
+  if (!session) return <AuthGate />;
   if (page === "hero") return <Hero onGetStarted={() => setPage("app")} />;
 
   const tabs = [
@@ -548,6 +641,11 @@ export default function App() {
                 {t.label}
               </button>
             ))}
+          </div>
+          <div className="ml-3 flex items-center gap-3">
+            <span className="hidden text-xs text-slate-500 sm:inline">{session.user.email}</span>
+            <button onClick={() => supabase.auth.signOut()}
+              className="text-sm text-slate-500 hover:text-slate-800">Sign out</button>
           </div>
         </div>
       </header>

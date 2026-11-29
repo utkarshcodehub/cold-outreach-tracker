@@ -15,12 +15,11 @@ Cold Outreach Tracker + Personalizer combines a persistent CRM for tracking outr
 
 ## Features
 
-- **Persistent pipeline** — all contacts and their status stored in Supabase, survives refreshes
-- **AI message personalizer** — generates tailored cold DMs/emails from recipient context
-- **Multi-template support** — networking, referral request, job inquiry, collaboration
-- **Status tracking** — pipeline stages: Not Sent → Sent → Replied → Meeting Booked → Closed
-- **Follow-up generator** — AI writes a follow-up for contacts who haven't replied
-- **Pipeline analytics** — response rate, stage distribution, outreach velocity
+- **Three personalized variants** — formal, casual, and bold messages based on recipient context
+- **Per-account outreach pipeline** — persisted drafts with status, selected variant, and timestamps
+- **Pipeline controls** — filter by status and search by recipient, role, or company
+- **AI analytics** — summarize your own recorded outreach history
+- **Privacy by default** — sign-in required; server and database enforce per-user ownership
 
 ---
 
@@ -39,15 +38,11 @@ Cold Outreach Tracker + Personalizer combines a persistent CRM for tracking outr
 ## Architecture
 
 ```
-User adds contact + context
-        ↓
-Frontend → POST /contacts (FastAPI) → Supabase
-        ↓
-User requests AI message
-        ↓
-POST /personalize → Groq LLM → tailored message
-        ↓
-User tracks status → PATCH /contacts/{id}/status → Supabase
+Signed-in user
+      ↓ Supabase access token
+React → FastAPI verifies token → Supabase Auth
+      ↓
+FastAPI queries with the user's token → Postgres RLS scopes rows by auth.uid()
 ```
 
 ---
@@ -55,24 +50,37 @@ User tracks status → PATCH /contacts/{id}/status → Supabase
 ## Database Schema
 
 ```sql
-create table contacts (
+create table public.outreaches (
   id uuid primary key default gen_random_uuid(),
-  name text,
-  role text,
-  company text,
-  context text,           -- LinkedIn bio, recent work, etc.
-  outreach_type text,     -- networking | referral | job | collab
-  status text default 'not_sent',
-  generated_message text,
+  user_id uuid references auth.users(id) on delete cascade not null,
+  target_name text not null,
+  target_role text not null,
+  target_company text not null,
+  context text not null,
+  variant_formal jsonb,
+  variant_casual jsonb,
+  variant_bold jsonb,
+  selected_variant text,
+  status text not null default 'draft',
   notes text,
-  created_at timestamp default now(),
-  updated_at timestamp default now()
+  sent_at timestamptz,
+  replied_at timestamptz,
+  created_at timestamptz not null default now()
 );
 ```
 
 ---
 
+## Security
+
+The application requires a signed-in Supabase user for generation and all
+pipeline operations. Every stored row belongs to its creator, and Supabase
+Row Level Security enforces that ownership at the database boundary. Do not
+configure the backend with a service-role key.
+
 ## Setup
+
+Use Node.js 20.19 or newer for the frontend.
 
 ### Backend
 
@@ -104,44 +112,34 @@ SUPABASE_KEY=your_supabase_anon_key
 **Frontend `.env`:**
 ```
 VITE_API_URL=http://localhost:8000
+VITE_SUPABASE_URL=your_supabase_url
+VITE_SUPABASE_ANON_KEY=your_supabase_anon_key
 ```
+
+Enable Supabase Email auth and run `backend/migrations/001_outreach_ownership.sql`
+in the Supabase SQL Editor before deploying. The migration adds an owner column
+and Row Level Security; existing rows without an owner remain inaccessible until
+you explicitly assign them. The backend requires a valid Supabase access token
+for generation, reads, analytics, updates, and deletion. Use only the anon key
+for `SUPABASE_KEY`, never a service-role key.
 
 ---
 
 ## API Reference
 
-### `POST /contacts`
-Add a new contact to the pipeline.
+All routes that access outreach data require `Authorization: Bearer <Supabase access token>`.
 
-### `GET /contacts`
-Fetch all contacts with current status.
+### `POST /generate`
+Generate three message variants and save a draft owned by the signed-in user.
 
-### `POST /personalize`
-Generate an AI-personalized message.
+### `GET /outreaches`
+List only the signed-in user's outreach records. Optional `status` and `search` filters are supported.
 
-**Request:**
-```json
-{
-  "name": "Priya Sharma",
-  "role": "Engineering Manager",
-  "company": "Razorpay",
-  "context": "Led the payments infra team, recently spoke at PyCon India about distributed systems",
-  "outreach_type": "networking"
-}
-```
+### `PATCH /outreaches/{id}/status` and `PATCH /outreaches/{id}/select`
+Update a record only when it belongs to the signed-in user.
 
-**Response:**
-```json
-{
-  "message": "Hi Priya, your PyCon talk on distributed payments infrastructure was genuinely insightful — the section on idempotency handling in high-throughput systems is something I've been thinking about in my own work. I'm a final-year CS student deeply interested in payments infra, and would love to hear how you approached..."
-}
-```
-
-### `PATCH /contacts/{id}/status`
-Update pipeline status for a contact.
-
-### `POST /contacts/{id}/followup`
-Generate a follow-up message for a non-responsive contact.
+### `DELETE /outreaches/{id}` and `POST /analyze`
+Delete or analyze only the signed-in user's records.
 
 ---
 
@@ -151,21 +149,14 @@ Generate a follow-up message for a non-responsive contact.
 cold-outreach-tracker/
 ├── backend/
 │   ├── main.py
-│   ├── routers/
-│   │   ├── contacts.py
-│   │   └── personalize.py
-│   ├── services/
-│   │   ├── ai.py
-│   │   └── db.py
+│   ├── migrations/
+│   │   └── 001_outreach_ownership.sql
 │   └── requirements.txt
 └── frontend/
     └── src/
         ├── App.jsx
-        └── components/
-            ├── ContactForm.jsx
-            ├── Pipeline.jsx
-            ├── MessagePanel.jsx
-            └── Analytics.jsx
+        └── lib/
+            └── supabase.js
 ```
 
 ---
